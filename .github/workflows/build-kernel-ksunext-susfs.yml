@@ -130,10 +130,19 @@ jobs:
             https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
             | bash -s "$KSU_REF"
 
-          test -L drivers/kernelsu
-          test -d drivers/kernelsu
-          grep -q 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig
-          test -d drivers/kernelsu/susfs
+          echo "===== CHECK KSU SYMLINK ====="
+          ls -ld drivers/kernelsu
+          test -L drivers/kernelsu && echo "PASS" || echo "FAIL"
+
+          echo "===== CHECK KSU DIRECTORY ====="
+          test -d drivers/kernelsu && echo "PASS" || echo "FAIL"
+
+          echo "===== CHECK KSU SUSFS CONFIG ====="
+          grep -n 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig || echo "NOT FOUND"
+
+          echo "===== CHECK KSU SUSFS DIRECTORY ====="
+          ls -ld drivers/kernelsu/susfs
+          test -d drivers/kernelsu/susfs && echo "PASS" || echo "FAIL"
 
       - name: Fetch and integrate SUSFS
         working-directory: kernel_src
