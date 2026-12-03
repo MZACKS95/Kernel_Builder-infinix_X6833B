@@ -161,6 +161,12 @@ jobs:
           cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/
 
           PATCH="susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+          
+          # Adapt SUSFS patch to the selected GKI source
+          sed -i 's/end = VMA_PAD_START(vma);/end = vma->vm_end;/' "$PATCH"
+
+          echo "===== VERIFY PATCH ADAPTATION ====="
+          grep -n 'end = ' "$PATCH" | head
 
           echo "===== KERNEL TASK_MMU CONTEXT ====="
           sed -n '315,345p' fs/proc/task_mmu.c
