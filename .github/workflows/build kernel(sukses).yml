@@ -75,7 +75,15 @@ jobs:
             git fetch --depth=1 origin 7c6bbcca33e1
           fi
 
-          git checkout --detach 7c6bbcca33e1
+          git checkout --force --detach 7c6bbcca33e1
+
+          echo "===== RESTORE WORKING TREE ====="
+          git reset --hard 7c6bbcca33e1
+
+          echo "===== VERIFY GKI DEFCONFIG ====="
+          test -s arch/arm64/configs/gki_defconfig
+
+          echo "GKI DEFCONFIG FOUND"
 
           echo "===== VERIFY SOURCE COMMIT ====="
           git log --oneline -1
