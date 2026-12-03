@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     env:
       KERNEL_DIR: kernel_src
       CLANG_DIR: clang-aosp
@@ -32,11 +32,16 @@ jobs:
 
       - name: Configure swap
         run: |
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          set -e
+          echo "===== SETUP SWAP ====="
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+          echo "===== MEMORY STATUS ====="
           free -h
+          swapon --show
 
       - name: Restore kernel source cache
         id: kernel-cache
