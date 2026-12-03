@@ -1,4 +1,4 @@
-name: Build infinix X6833B stock google
+name: Build infinix X6833B BY MZACKS95
 
 on:
   workflow_dispatch:
@@ -152,6 +152,9 @@ jobs:
 
           export ARCH=arm64
           export SUBARCH=arm64
+          export KBUILD_BUILD_USER="mzacks95"
+          export KBUILD_BUILD_HOST="Infinix-X6833B"
+
 
           JOBS=2
 
@@ -183,7 +186,7 @@ jobs:
 
           echo "===== SET INFINIX KERNEL LOCALVERSION ====="
           ./scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "-android12-9-00016-g7c6bbcca33e1-ab12029497"
+            --set-str CONFIG_LOCALVERSION "-by-MZACKS95"
 
           ./scripts/config --file out/.config \
             --disable CONFIG_LOCALVERSION_AUTO
@@ -212,7 +215,7 @@ jobs:
           grep -E '^CONFIG_LOCALVERSION=|^# CONFIG_LOCALVERSION_AUTO' out/.config
 
           echo "===== VERIFY AUTO.CONF ====="
-          grep -F 'CONFIG_LOCALVERSION="-android12-9-00016-g7c6bbcca33e1-ab12029497"' \
+          grep -F 'CONFIG_LOCALVERSION="-by-MZACKS95"' \
             out/include/config/auto.conf
 
           if grep -q '^CONFIG_LOCALVERSION_AUTO=y' out/include/config/auto.conf; then
@@ -232,7 +235,7 @@ jobs:
 
           KERNEL_RELEASE=$(cat out/include/config/kernel.release)
 
-          EXPECTED="5.10.209-android12-9-00016-g7c6bbcca33e1-ab12029497"
+          EXPECTED="5.10.209-by-MZACKS95"
 
           echo "Expected: $EXPECTED"
           echo "Actual:   $KERNEL_RELEASE"
@@ -350,6 +353,6 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Google-GKI-5.10.209-X6833B-Baseline
+          name: Google-GKI-5.10.209-X6833B-mzacks95
           path: artifacts/
           retention-days: 14
