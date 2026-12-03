@@ -207,6 +207,26 @@ jobs:
 
           echo "KernelSU and SUSFS configuration verified."
 
+      - name: Preserve diagnostic config
+        if: always()
+        working-directory: kernel_src
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          if [ -s out/.config ]; then
+            cp out/.config "$GITHUB_WORKSPACE/diagnostics/config"
+          fi
+
+          if [ -s out/include/config/auto.conf ]; then
+            cp out/include/config/auto.conf \
+              "$GITHUB_WORKSPACE/diagnostics/auto.conf"
+          fi
+
+          if [ -s out/include/generated/autoconf.h ]; then
+            cp out/include/generated/autoconf.h \
+              "$GITHUB_WORKSPACE/diagnostics/autoconf.h"
+          fi
+
       - name: Build kernel
         working-directory: kernel_src
         run: |
@@ -234,6 +254,14 @@ jobs:
             CLANG_TRIPLE="$CLANG_TRIPLE" \
             CROSS_COMPILE="$CROSS_COMPILE" \
             -j"$JOBS" Image modules
+
+      - name: Upload diagnostic config
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KSU-SUSFS-Diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
 
       - name: Verify build
         working-directory: kernel_src
