@@ -45,25 +45,47 @@ jobs:
           path: kernel_src/.git
           key: gki-source-7c6bbcca33e1
           
+
       - name: Get kernel source
         run: |
-          if [ ! -d "$KERNEL_DIR/.git" ]; then
-            git clone --no-checkout \
-              https://android.googlesource.com/kernel/common \
-              "$KERNEL_DIR"
+          set -e
+          echo "===== GOOGLE GKI SOURCE ====="
+
+          if [ "${{ steps.kernel-cache.outputs.cache-hit }}" != "true" ]; then
+            echo "CACHE MISS: Clone kernel source"
+            git clone https://android.googlesource.com/kernel/common "$KERNEL_DIR"
           else
+            echo "CACHE HIT: Reuse cached Git database"
+            mkdir -p "$KERNEL_DIR"
             git -C "$KERNEL_DIR" init
-            git -C "$KERNEL_DIR" remote remove origin || true
             git -C "$KERNEL_DIR" remote add origin \
+              https://android.googlesource.com/kernel/common || \
+            git -C "$KERNEL_DIR" remote set-url origin \
               https://android.googlesource.com/kernel/common
           fi
 
-          git -C "$KERNEL_DIR" fetch --depth=1 origin "$KERNEL_COMMIT"
-          git -C "$KERNEL_DIR" checkout --detach FETCH_HEAD
-          git -C "$KERNEL_DIR" reset --hard "$KERNEL_COMMIT"
+          cd "$KERNEL_DIR"
 
-          test "$(git -C "$KERNEL_DIR" rev-parse --short HEAD)" = "$KERNEL_COMMIT"
+          if ! git cat-file -e "${KERNEL_COMMIT}^{commit}" 2>/dev/null; then
+            git fetch --depth=1 origin "$KERNEL_COMMIT"
+          fi
 
+          git checkout --force --detach "$KERNEL_COMMIT"
+          git reset --hard "$KERNEL_COMMIT"
+
+          echo "===== VERIFY GKI DEFCONFIG ====="
+          test -s arch/arm64/configs/gki_defconfig
+
+          echo "===== VERIFY SOURCE COMMIT ====="
+          git log --oneline -1
+
+          ACTUAL=$(git rev-parse HEAD)
+          if [ "${ACTUAL:0:12}" != "$KERNEL_COMMIT" ]; then
+            echo "ERROR: Kernel commit mismatch!"
+            exit 1
+          fi
+
+      
       - name: Restore Clang cache
         id: clang-cache
         uses: actions/cache@v4
