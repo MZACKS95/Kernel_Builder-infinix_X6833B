@@ -136,7 +136,7 @@ jobs:
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: gki-5.10.209-7c6bbcca33e1-aosp-r416183b-${{ github.sha }}
+          key: gki-5.10.209-7c6bbcca33e1-aosp-r416183b
           restore-keys: |
             gki-5.10.209-7c6bbcca33e1-aosp-r416183b-
           max-size: 4G
