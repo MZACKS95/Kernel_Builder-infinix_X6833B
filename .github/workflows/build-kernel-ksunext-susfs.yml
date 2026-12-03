@@ -189,7 +189,11 @@ jobs:
           export ARCH=arm64
           export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
 
-          make O=out ARCH=arm64 gki_defconfig
+          make O=out ARCH=arm64 \
+          LLVM=1 LLVM_IAS=1 \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          CROSS_COMPILE=aarch64-linux-gnu- \
+          gki_defconfig
 
           scripts/config --file out/.config \
             --enable CONFIG_KSU \
@@ -199,8 +203,17 @@ jobs:
             --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95" \
             --disable CONFIG_LOCALVERSION_AUTO
 
-          make O=out ARCH=arm64 olddefconfig
-          make O=out ARCH=arm64 syncconfig
+          make O=out ARCH=arm64 \
+          LLVM=1 LLVM_IAS=1 \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          CROSS_COMPILE=aarch64-linux-gnu- \
+          olddefconfig
+          
+          make O=out ARCH=arm64 \
+          LLVM=1 LLVM_IAS=1 \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          CROSS_COMPILE=aarch64-linux-gnu- \
+          syncconfig
 
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
