@@ -162,6 +162,13 @@ jobs:
 
           PATCH="susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
 
+          echo "===== KERNEL TASK_MMU CONTEXT ====="
+          sed -n '315,345p' fs/proc/task_mmu.c
+
+          echo "===== SUSFS PATCH TASK_MMU HUNK ====="
+          grep -n -B 8 -A 20 'task_mmu.c' \
+          susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch
+
           git apply --check "$PATCH"
           git apply "$PATCH"
 
