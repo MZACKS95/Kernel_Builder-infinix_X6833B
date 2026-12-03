@@ -164,6 +164,7 @@ jobs:
           
           # Adapt SUSFS patch to the selected GKI source
           sed -i 's/end = VMA_PAD_START(vma);/end = vma->vm_end;/' "$PATCH"
+          sed -i 's/if (!vma_pages(vma))/smap_gather_stats(vma, \&mss, 0);/' "$PATCH"
 
           echo "===== VERIFY PATCH ADAPTATION ====="
           grep -n 'end = ' "$PATCH" | head
