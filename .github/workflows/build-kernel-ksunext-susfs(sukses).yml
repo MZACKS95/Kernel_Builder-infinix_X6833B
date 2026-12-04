@@ -194,6 +194,7 @@ jobs:
 
           export ARCH=arm64
           export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export LOCALVERSION=""
 
           make O=out ARCH=arm64 \
           LLVM=1 LLVM_IAS=1 \
@@ -206,7 +207,7 @@ jobs:
             --enable CONFIG_KSU_SUSFS
 
           scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95" \
+            --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95-KSUNext-SUSFS" \
             --disable CONFIG_LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 \
@@ -223,6 +224,19 @@ jobs:
 
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          echo "===== VERIFY KERNEL NAME ====="
+          KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
+          echo "$KERNEL_RELEASE"
+
+          EXPECTED="5.10.209-android12-by-MZACKS95-KSUNext-SUSFS"
+
+          if [ "$KERNEL_RELEASE" != "$EXPECTED" ]; then
+          echo "ERROR: Kernel name mismatch!"
+          echo "Expected: $EXPECTED"
+          echo "Actual: $KERNEL_RELEASE"
+          exit 1
+          fi
 
           echo "KernelSU and SUSFS configuration verified."
 
@@ -257,6 +271,7 @@ jobs:
           export CC="ccache clang"
           export LLVM=1
           export LLVM_IAS=1
+          export LOCALVERSION=""
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export CROSS_COMPILE=aarch64-linux-gnu-
 
