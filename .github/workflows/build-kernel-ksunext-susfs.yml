@@ -15,7 +15,7 @@ jobs:
       CLANG_DIR: clang-aosp
       KERNEL_COMMIT: 7c6bbcca33e1
       KSU_REF: d0c3b883b9436b9c6eb18ef67a0453bdb26d066e
-      SUSFS_REF: 21ce0c1a6a9e6cae311b88b84262ee857402e1f7
+      SUSFS_REF: 784ac9e6fd49bb02499b5b60c57ccc9d0c680204
       JOBS: 2
 
     steps:
@@ -149,8 +149,14 @@ jobs:
         run: |
           set -e
 
-          git clone https://github.com/akkun2/simonpunk__susfs4ksu.git susfs-src
+          git clone --branch gki-android12-5.10 --single-branch \
+          https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
+
           git -C susfs-src checkout --detach "$SUSFS_REF"
+
+          echo "===== VERIFY SUSFS VERSION ====="
+          grep -n '^#define SUSFS_VERSION "v2.4.0"' \
+          susfs-src/kernel_patches/include/linux/susfs.h
 
           test ! -e fs/susfs.c
           test ! -e include/linux/susfs.h
