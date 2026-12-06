@@ -1,5 +1,5 @@
 
-name: Build KernelSU Next + SUSFS
+name: Build KernelSU Next + SUSFSv1
 
 on:
   workflow_dispatch:
