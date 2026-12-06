@@ -14,7 +14,7 @@ jobs:
       KERNEL_DIR: kernel_src
       CLANG_DIR: clang-aosp
       KERNEL_BRANCH: android12-5.10-lts
-      KSU_REF: d0c3b883b9436b9c6eb18ef67a0453bdb26d066e
+      KSU_REF: dev-susfs
       JOBS: 2
 
     steps:
@@ -131,77 +131,39 @@ jobs:
           ccache -M 4G
           ccache -z
 
-      - name: Integrate KernelSU Next
+      - name: Integrate KernelSU Next + SUSFS
         working-directory: kernel_src
         run: |
           set -e
+
+          echo "===== INSTALL KERNELSU-NEXT + SUSFS ====="
 
           curl -fsSL \
             https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
             | bash -s "$KSU_REF"
 
-          echo "===== CHECK KSU SYMLINK ====="
+          echo "===== VERIFY CHECKED OUT BRANCH ====="
+          BRANCH=$(git -C KernelSU-Next branch --show-current)
+          echo "Branch: $BRANCH"
+
+          if [ "$BRANCH" != "dev-susfs" ]; then
+            echo "ERROR: KernelSU-Next is not on dev-susfs!"
+            exit 1
+          fi
+
+          echo "===== VERIFY KSU SYMLINK ====="
+          test -L drivers/kernelsu
           ls -ld drivers/kernelsu
-          test -L drivers/kernelsu && echo "PASS" || echo "FAIL"
 
-          echo "===== CHECK KSU DIRECTORY ====="
-          test -d drivers/kernelsu && echo "PASS" || echo "FAIL"
+          echo "===== VERIFY SUSFS CONFIG ====="
+          grep -n 'config KSU_SUSFS' drivers/kernelsu/Kconfig
 
-          echo "===== CHECK KSU SUSFS CONFIG ====="
-          grep -n 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig || echo "NOT FOUND"
+          echo "===== VERIFY SUSFS SOURCE ====="
+          test -d drivers/kernelsu/susfs
+          ls -la drivers/kernelsu/susfs
 
-          echo "===== CHECK KSU SUSFS DIRECTORY ====="
-          ls -ld drivers/kernelsu/susfs
-          test -d drivers/kernelsu/susfs && echo "PASS" || echo "FAIL"
+          echo "KernelSU-Next + SUSFS integration verified."
 
-      - name: Fetch and integrate SUSFS
-        working-directory: kernel_src
-        run: |
-          set -e
-
-          echo "===== FETCH LATEST SUSFS ====="
-
-          git clone --depth=1 \
-            --branch gki-android12-5.10 \
-            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
-
-          echo "===== LATEST SUSFS COMMIT ====="
-          git -C susfs-src log -1 --format='%H%n%s%n%cd'
-
-          echo "===== VERIFY SUSFS VERSION ====="
-          grep -n '^#define SUSFS_VERSION ' \
-            susfs-src/kernel_patches/include/linux/susfs.h
-
-          test ! -e fs/susfs.c
-          test ! -e include/linux/susfs.h
-          test ! -e include/linux/susfs_def.h
-
-          cp susfs-src/kernel_patches/fs/susfs.c fs/
-          cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/
-          cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/
-
-          PATCH="susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
-
-          echo "===== PATCH FILES ====="
-          grep '^diff --git ' "$PATCH"
-
-          echo "===== PATCH HUNKS ====="
-          grep '^@@' "$PATCH"
-
-          echo "===== CHECK PATCH ====="
-          git apply --check "$PATCH"
-
-          echo "===== APPLY PATCH ====="
-          git apply "$PATCH"
-
-          echo "===== VERIFY PATCH RESULT ====="
-          git status --short
-
-          test -f fs/susfs.c
-          test -f include/linux/susfs.h
-          test -f include/linux/susfs_def.h
-
-          echo "SUSFS kernel patch applied successfully."
 
       - name: Configure kernel
         working-directory: kernel_src
