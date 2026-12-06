@@ -212,6 +212,76 @@ jobs:
           echo "Patch returned failure; collecting rejected hunks."
           fi
 
+                    echo "===== ADAPT VFS STATX SUSFS HOOK ====="
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("fs/stat.c")
+          s = p.read_text()
+
+          old = """retry:
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          """
+
+          new = """retry:
+          #ifdef CONFIG_KSU_SUSFS
+          \tfname = getname_flags(filename, lookup_flags, NULL);
+
+          \tif (likely(susfs_is_current_proc_no_su()))
+          \t\tgoto orig_flow;
+
+          \tif (static_branch_likely(&ksu_su_compat_enabled)) {
+          \t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+          \t\t\tksu_handle_stat(&dfd, &fname, &flags);
+          \t}
+
+          orig_flow:
+          \terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+          \t// no putname(fname) here as filename_lookup() has it done for us already;
+          #else
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          #endif // CONFIG_KSU_SUSFS
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
+          \t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
+          \t\tgoto bypass_orig_flow;
+          \t}
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          bypass_orig_flow:
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          """
+
+          if s.count(old) != 1:
+              raise SystemExit(
+                  "ERROR: vfs_statx target block not found exactly once; "
+                  "source was not modified."
+              )
+
+          p.write_text(s.replace(old, new, 1))
+          print("vfs_statx SUSFS hook adapted successfully.")
+          PY
+
+          echo "===== REMOVE RESOLVED REJECT ====="
+          rm -f fs/stat.c.rej
+
+          echo "===== VERIFY VFS STATX HOOK ====="
+          grep -n -B 5 -A 35 'orig_flow:' fs/stat.c
+
           echo "===== CHECK REJECTED PATCHES ====="
           REJECTS=$(find . -type f -name '*.rej' -print)
 
