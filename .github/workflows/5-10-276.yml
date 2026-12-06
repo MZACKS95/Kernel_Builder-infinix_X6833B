@@ -206,76 +206,39 @@ jobs:
 
           python3 /tmp/susfs_guard_priority_helpers.py fs/susfs.c
 
+          
           echo "===== APPLY SIMONPUNK PATCH ====="
-          if ! patch --batch --forward -p1 < "$PATCH"; then
-            echo "Patch returned non-zero; checking rejected hunks."
-          fi
+          patch --batch --forward -p1 < "$PATCH"
 
-          echo "===== CHECK PATCH REJECTS ====="
-          find . -type f -name '*.rej' -print
+          echo "===== CHECK REJECTED PATCHES ====="
+          REJECTS=$(find . -type f -name '*.rej' -print)
 
-          # The known 5.10.276 mismatch is the vfs_statx hook in fs/stat.c.
-          # Insert that hook at its function-local declaration if its hunk
-          # could not be applied by the original Simonpunk patch.
-          python3 - <<'PY'
-          from pathlib import Path
+          if [ -n "$REJECTS" ]; then
+            echo "ERROR: SUSFS patch has rejected hunks:"
+            echo "$REJECTS"
 
-          path = Path("fs/stat.c")
-          source = path.read_text()
+            while IFS= read -r file; do
+              echo "===== REJECT CONTENT: $file ====="
+              cat "$file"
+            done <<< "$REJECTS"
 
-          hook = """#ifdef CONFIG_KSU_SUSFS_SUS_SU
-              if (susfs_is_sus_su_hooks_enabled) {
-                  ksu_handle_stat(&dfd, &filename, &flags);
-              }
-          #endif
-          """
+            echo "===== FS/STAT.C CONTEXT ====="
+            sed -n '210,275p' fs/stat.c
 
-          declarations = """#ifdef CONFIG_KSU_SUSFS_SUS_SU
-          extern bool susfs_is_sus_su_hooks_enabled __read_mostly;
-          extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
-          #endif
-          """
-
-          if "ksu_handle_stat(&dfd, &filename, &flags);" not in source:
-              start = source.find("static int vfs_statx(")
-              if start < 0:
-                  raise SystemExit("ERROR: vfs_statx() not found in fs/stat.c")
-
-              brace = source.find("{", start)
-              declaration = source.find("int error;", brace)
-
-              if brace < 0 or declaration < 0:
-                  raise SystemExit("ERROR: vfs_statx() declaration layout not recognized")
-
-              insert_at = declaration + len("int error;")
-              source = source[:insert_at] + "\n\n" + hook + source[insert_at:]
-
-          if "extern int ksu_handle_stat(" not in source:
-              start = source.find("static int vfs_statx(")
-              if start < 0:
-                  raise SystemExit("ERROR: cannot insert SUSFS declarations")
-              source = source[:start] + declarations + "\n" + source[start:]
-
-          path.write_text(source)
-          print("vfs_statx SUSFS hook verified.")
-          PY
-
-          echo "===== REMOVE RESOLVED REJECT ====="
-          rm -f fs/stat.c.rej
-
-          if find . -type f -name '*.rej' -print -quit | grep -q .; then
-            echo "ERROR: unresolved SUSFS patch rejects remain"
-            find . -type f -name '*.rej' -print
             exit 1
           fi
 
-          echo "===== VERIFY SUSFS ====="
+          echo "===== VERIFY STAT HOOK ====="
+          grep -n -B 5 -A 8 'ksu_handle_stat' fs/stat.c
+
+          echo "===== VERIFY SUSFS FILES ====="
           test -s include/linux/susfs.h
           test -s include/linux/susfs_def.h
           test -s fs/susfs.c
           grep -q 'susfs.o' fs/Makefile
 
-          echo "Kernel-side SUSFS integration verified."
+          echo "Kernel-side SUSFS integration checks passed."
+
    
 
       - name: Configure kernel
