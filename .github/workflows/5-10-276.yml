@@ -131,12 +131,12 @@ jobs:
           ccache -M 4G
           ccache -z
 
-      - name: Integrate KernelSU Next + SUSFS
+      - name: Integrate KernelSU Next 
         working-directory: kernel_src
         run: |
           set -e
 
-          echo "===== INSTALL KERNELSU-NEXT + SUSFS ====="
+          echo "===== INSTALL KERNELSU-NEXT ====="
 
           curl -fsSL \
             https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
@@ -164,7 +164,118 @@ jobs:
 
           echo "KernelSU-Next + SUSFS integration verified."
 
-          
+       
+      - name: Integrate SUSFS kernel-side patches
+        working-directory: kernel_src
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== FETCH SIMONPUNK SUSFS ====="
+          git clone --depth=1 --branch gki-android12-5.10 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
+
+          PATCH="$PWD/susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+          test -s "$PATCH"
+          test -s susfs-src/kernel_patches/fs/susfs.c
+          test -s susfs-src/kernel_patches/include/linux/susfs.h
+
+          echo "===== COPY SUSFS SOURCE ====="
+          cp susfs-src/kernel_patches/fs/susfs.c fs/susfs.c
+          cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+
+          echo "===== RESTORE PATCH CONTEXT ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_restore_context.py \
+            -o /tmp/susfs_restore_context.py
+
+          python3 /tmp/susfs_restore_context.py "$PATCH" "$PWD"
+
+          echo "===== ADAPT SUSFS SOURCE ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_idmap_compat.py \
+            -o /tmp/susfs_idmap_compat.py
+
+          python3 /tmp/susfs_idmap_compat.py fs/susfs.c
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_guard_priority_helpers.py \
+            -o /tmp/susfs_guard_priority_helpers.py
+
+          python3 /tmp/susfs_guard_priority_helpers.py fs/susfs.c
+
+          echo "===== APPLY SIMONPUNK PATCH ====="
+          if ! patch --batch --forward -p1 < "$PATCH"; then
+            echo "Patch returned non-zero; checking rejected hunks."
+          fi
+
+          echo "===== CHECK PATCH REJECTS ====="
+          find . -type f -name '*.rej' -print
+
+          # The known 5.10.276 mismatch is the vfs_statx hook in fs/stat.c.
+          # Insert that hook at its function-local declaration if its hunk
+          # could not be applied by the original Simonpunk patch.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("fs/stat.c")
+          source = path.read_text()
+
+          hook = """#ifdef CONFIG_KSU_SUSFS_SUS_SU
+              if (susfs_is_sus_su_hooks_enabled) {
+                  ksu_handle_stat(&dfd, &filename, &flags);
+              }
+          #endif
+          """
+
+          declarations = """#ifdef CONFIG_KSU_SUSFS_SUS_SU
+          extern bool susfs_is_sus_su_hooks_enabled __read_mostly;
+          extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+          #endif
+          """
+
+          if "ksu_handle_stat(&dfd, &filename, &flags);" not in source:
+              start = source.find("static int vfs_statx(")
+              if start < 0:
+                  raise SystemExit("ERROR: vfs_statx() not found in fs/stat.c")
+
+              brace = source.find("{", start)
+              declaration = source.find("int error;", brace)
+
+              if brace < 0 or declaration < 0:
+                  raise SystemExit("ERROR: vfs_statx() declaration layout not recognized")
+
+              insert_at = declaration + len("int error;")
+              source = source[:insert_at] + "\n\n" + hook + source[insert_at:]
+
+          if "extern int ksu_handle_stat(" not in source:
+              start = source.find("static int vfs_statx(")
+              if start < 0:
+                  raise SystemExit("ERROR: cannot insert SUSFS declarations")
+              source = source[:start] + declarations + "\n" + source[start:]
+
+          path.write_text(source)
+          print("vfs_statx SUSFS hook verified.")
+          PY
+
+          echo "===== REMOVE RESOLVED REJECT ====="
+          rm -f fs/stat.c.rej
+
+          if find . -type f -name '*.rej' -print -quit | grep -q .; then
+            echo "ERROR: unresolved SUSFS patch rejects remain"
+            find . -type f -name '*.rej' -print
+            exit 1
+          fi
+
+          echo "===== VERIFY KERNEL-SIDE SUSFS ====="
+          test -s fs/susfs.c
+          test -s include/linux/susfs.h
+          grep -q 'susfs.o' fs/Makefile
+          grep -q 'ksu_handle_stat(&dfd, &filename, &flags);' fs/stat.c
+
+          echo "Simonpunk SUSFS kernel-side integration verified."
+   
 
       - name: Configure kernel
         working-directory: kernel_src
