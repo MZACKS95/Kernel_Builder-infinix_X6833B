@@ -208,7 +208,9 @@ jobs:
 
           
           echo "===== APPLY SIMONPUNK PATCH ====="
-          patch --batch --forward -p1 < "$PATCH"
+          if ! patch --batch --forward -p1 < "$PATCH"; then
+          echo "Patch returned failure; collecting rejected hunks."
+          fi
 
           echo "===== CHECK REJECTED PATCHES ====="
           REJECTS=$(find . -type f -name '*.rej' -print)
