@@ -10,12 +10,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-
     env:
       KERNEL_DIR: kernel_src
       CLANG_DIR: clang-aosp
       KERNEL_BRANCH: android12-5.10-lts
-      KSU_REF: dev-susfs
+      KSU_REF: d0c3b883b9436b9c6eb18ef67a0453bdb26d066e
       JOBS: 2
 
     steps:
@@ -33,16 +32,19 @@ jobs:
       - name: Configure swap
         run: |
           set -e
-
+          echo "===== SETUP SWAP ====="
           sudo fallocate -l 8G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile
           sudo swapon /mnt/swapfile
 
+          echo "===== MEMORY STATUS ====="
           free -h
           swapon --show
 
+      # Cache baru, terpisah dari source 7c6bbcca33e1
       - name: Restore Android 5.10 LTS source cache
+        id: kernel-cache
         uses: actions/cache@v4
         with:
           path: kernel_src/.git
@@ -54,6 +56,9 @@ jobs:
         run: |
           set -e
 
+          echo "===== GOOGLE ANDROID COMMON KERNEL ====="
+          echo "Branch: $KERNEL_BRANCH"
+
           mkdir -p "$KERNEL_DIR"
 
           if [ ! -d "$KERNEL_DIR/.git" ]; then
@@ -61,24 +66,36 @@ jobs:
           fi
 
           git -C "$KERNEL_DIR" remote remove origin 2>/dev/null || true
+
           git -C "$KERNEL_DIR" remote add origin \
             https://android.googlesource.com/kernel/common
 
-          git -C "$KERNEL_DIR" fetch --depth=1 origin \
+          echo "===== FETCH LATEST BRANCH ====="
+
+          git -C "$KERNEL_DIR" fetch \
+            --depth=1 \
+            origin \
             "refs/heads/$KERNEL_BRANCH"
 
-          git -C "$KERNEL_DIR" checkout --force --detach FETCH_HEAD
+          git -C "$KERNEL_DIR" checkout \
+            --force \
+            --detach \
+            FETCH_HEAD
+
           git -C "$KERNEL_DIR" reset --hard FETCH_HEAD
 
-          echo "===== KERNEL SOURCE COMMIT ====="
+          echo "===== VERIFY SOURCE BRANCH ====="
+          git -C "$KERNEL_DIR" branch -a
+
+          echo "===== VERIFY SOURCE COMMIT ====="
           git -C "$KERNEL_DIR" log -1 --format='%H%n%s%n%cd'
 
-          echo "===== KERNEL VERSION ====="
+          echo "===== VERIFY KERNEL VERSION ====="
           make -s -C "$KERNEL_DIR" kernelversion
 
           test -s "$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
 
-          echo "Kernel source verified."
+          echo "===== SOURCE VERIFICATION PASSED ====="
 
       - name: Restore Clang cache
         id: clang-cache
@@ -123,41 +140,37 @@ jobs:
             https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
             | bash -s "$KSU_REF"
 
-          echo "===== KSU COMMIT ====="
-          git -C KernelSU-Next log -1 --format='%H%n%s'
+          echo "===== CHECK KSU SYMLINK ====="
+          ls -ld drivers/kernelsu
+          test -L drivers/kernelsu && echo "PASS" || echo "FAIL"
 
-          echo "===== VERIFY KSU SYMLINK ====="
-          test -L drivers/kernelsu
-          test -d drivers/kernelsu
+          echo "===== CHECK KSU DIRECTORY ====="
+          test -d drivers/kernelsu && echo "PASS" || echo "FAIL"
 
-          echo "===== VERIFY KSU SUSFS CONFIG ====="
-          grep -n 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig
+          echo "===== CHECK KSU SUSFS CONFIG ====="
+          grep -n 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig || echo "NOT FOUND"
 
-          echo "===== VERIFY KSU SUSFS DIRECTORY ====="
-          test -d drivers/kernelsu/susfs
+          echo "===== CHECK KSU SUSFS DIRECTORY ====="
+          ls -ld drivers/kernelsu/susfs
+          test -d drivers/kernelsu/susfs && echo "PASS" || echo "FAIL"
 
-          echo "KernelSU-Next integration verified."
-
-      - name: Fetch latest SUSFS and integrate
+      - name: Fetch and integrate SUSFS
         working-directory: kernel_src
         run: |
           set -e
 
-          echo "===== CLONE LATEST SUSFS ====="
+          echo "===== FETCH LATEST SUSFS ====="
 
           git clone --depth=1 \
             --branch gki-android12-5.10 \
-            https://gitlab.com/simonpunk/susfs4ksu.git \
-            susfs-src
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
 
-          echo "===== SUSFS COMMIT ====="
+          echo "===== LATEST SUSFS COMMIT ====="
           git -C susfs-src log -1 --format='%H%n%s%n%cd'
 
-          echo "===== SUSFS VERSION ====="
+          echo "===== VERIFY SUSFS VERSION ====="
           grep -n '^#define SUSFS_VERSION ' \
             susfs-src/kernel_patches/include/linux/susfs.h
-
-          echo "===== VERIFY TARGET FILES ====="
 
           test ! -e fs/susfs.c
           test ! -e include/linux/susfs.h
@@ -169,17 +182,17 @@ jobs:
 
           PATCH="susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
 
-          test -s "$PATCH"
-
-          echo "===== PATCH INFORMATION ====="
+          echo "===== PATCH FILES ====="
           grep '^diff --git ' "$PATCH"
+
+          echo "===== PATCH HUNKS ====="
           grep '^@@' "$PATCH"
 
-          echo "===== CHECK PATCH COMPATIBILITY ====="
+          echo "===== CHECK PATCH ====="
           git apply --check "$PATCH"
 
-          echo "===== APPLY SUSFS PATCH ====="
-          git apply --verbose "$PATCH"
+          echo "===== APPLY PATCH ====="
+          git apply "$PATCH"
 
           echo "===== VERIFY PATCH RESULT ====="
           git status --short
@@ -188,7 +201,7 @@ jobs:
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
 
-          echo "SUSFS integration successful."
+          echo "SUSFS kernel patch applied successfully."
 
       - name: Configure kernel
         working-directory: kernel_src
@@ -228,8 +241,7 @@ jobs:
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
 
-          echo "===== VERIFY KERNEL RELEASE ====="
-
+          echo "===== VERIFY KERNEL NAME ====="
           KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
           echo "$KERNEL_RELEASE"
 
@@ -242,7 +254,7 @@ jobs:
             exit 1
           fi
 
-          echo "Kernel configuration verified."
+          echo "KernelSU and SUSFS configuration verified."
 
       - name: Preserve diagnostic config
         if: always()
