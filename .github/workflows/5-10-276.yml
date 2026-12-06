@@ -1,0 +1,345 @@
+
+name: Build KernelSU Next + SUSFS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      KERNEL_DIR: kernel_src
+      CLANG_DIR: clang-aosp
+      KERNEL_BRANCH: android12-5.10-lts
+      KSU_REF: d0c3b883b9436b9c6eb18ef67a0453bdb26d066e
+      SUSFS_REF: 784ac9e6fd49bb02499b5b60c57ccc9d0c680204
+      JOBS: 2
+
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex \
+            git libelf-dev libssl-dev lz4 \
+            python3 rsync unzip zip
+
+      - name: Configure swap
+        run: |
+          set -e
+          echo "===== SETUP SWAP ====="
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+          echo "===== MEMORY STATUS ====="
+          free -h
+          swapon --show
+
+      # Cache baru, terpisah dari source 7c6bbcca33e1
+      - name: Restore Android 5.10 LTS source cache
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: kernel_src/.git
+          key: gki-source-android12-5.10-lts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gki-source-android12-5.10-lts-
+
+      - name: Get latest Android Common Kernel source
+        run: |
+          set -e
+
+          echo "===== GOOGLE ANDROID COMMON KERNEL ====="
+          echo "Branch: $KERNEL_BRANCH"
+
+          mkdir -p "$KERNEL_DIR"
+
+          if [ ! -d "$KERNEL_DIR/.git" ]; then
+            git -C "$KERNEL_DIR" init
+          fi
+
+          git -C "$KERNEL_DIR" remote remove origin 2>/dev/null || true
+
+          git -C "$KERNEL_DIR" remote add origin \
+            https://android.googlesource.com/kernel/common
+
+          echo "===== FETCH LATEST BRANCH ====="
+
+          git -C "$KERNEL_DIR" fetch \
+            --depth=1 \
+            origin \
+            "refs/heads/$KERNEL_BRANCH"
+
+          git -C "$KERNEL_DIR" checkout \
+            --force \
+            --detach \
+            FETCH_HEAD
+
+          git -C "$KERNEL_DIR" reset --hard FETCH_HEAD
+
+          echo "===== VERIFY SOURCE BRANCH ====="
+          git -C "$KERNEL_DIR" branch -a
+
+          echo "===== VERIFY SOURCE COMMIT ====="
+          git -C "$KERNEL_DIR" log -1 --format='%H%n%s%n%cd'
+
+          echo "===== VERIFY KERNEL VERSION ====="
+          make -s -C "$KERNEL_DIR" kernelversion
+
+          test -s "$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
+
+          echo "===== SOURCE VERIFICATION PASSED ====="
+
+      - name: Restore Clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: clang-aosp
+          key: aosp-clang-r416183b-android12
+
+      - name: Download Clang
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+
+          mkdir -p "$CLANG_DIR"
+
+          curl -L \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz \
+            -o clang.tar.gz
+
+          tar -xzf clang.tar.gz -C "$CLANG_DIR"
+          rm clang.tar.gz
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: gki-5.10.276-android12-5.10-lts-aosp-r416183b-${{ github.run_id }}
+          restore-keys: |
+            gki-5.10.276-android12-5.10-lts-aosp-r416183b-
+
+      - name: Configure ccache
+        run: |
+          ccache -M 4G
+          ccache -z
+
+      - name: Integrate KernelSU Next
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
+            | bash -s "$KSU_REF"
+
+          echo "===== CHECK KSU SYMLINK ====="
+          ls -ld drivers/kernelsu
+          test -L drivers/kernelsu && echo "PASS" || echo "FAIL"
+
+          echo "===== CHECK KSU DIRECTORY ====="
+          test -d drivers/kernelsu && echo "PASS" || echo "FAIL"
+
+          echo "===== CHECK KSU SUSFS CONFIG ====="
+          grep -n 'CONFIG_KSU_SUSFS' drivers/kernelsu/Kconfig || echo "NOT FOUND"
+
+          echo "===== CHECK KSU SUSFS DIRECTORY ====="
+          ls -ld drivers/kernelsu/susfs
+          test -d drivers/kernelsu/susfs && echo "PASS" || echo "FAIL"
+
+      - name: Fetch and integrate SUSFS
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          git clone --branch gki-android12-5.10 --single-branch \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
+
+          git -C susfs-src checkout --detach "$SUSFS_REF"
+
+          echo "===== VERIFY SUSFS VERSION ====="
+          grep -n '^#define SUSFS_VERSION "v2.4.0"' \
+            susfs-src/kernel_patches/include/linux/susfs.h
+
+          test ! -e fs/susfs.c
+          test ! -e include/linux/susfs.h
+          test ! -e include/linux/susfs_def.h
+
+          cp susfs-src/kernel_patches/fs/susfs.c fs/
+          cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/
+          cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/
+
+          PATCH="susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+          # Adapt SUSFS patch to the selected GKI source
+          sed -i 's/end = VMA_PAD_START(vma);/end = vma->vm_end;/' "$PATCH"
+          sed -i 's/if (!vma_pages(vma))/smap_gather_stats(vma, \&mss, 0);/' "$PATCH"
+
+          echo "===== VERIFY PATCH ADAPTATION ====="
+          grep -n 'end = ' "$PATCH" | head
+
+          echo "===== KERNEL TASK_MMU CONTEXT ====="
+          sed -n '315,345p' fs/proc/task_mmu.c
+
+          echo "===== SUSFS PATCH TASK_MMU HUNK ====="
+          grep -n -B 8 -A 20 'task_mmu.c' \
+            susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch
+
+          git apply --check "$PATCH"
+          git apply "$PATCH"
+
+          echo "SUSFS kernel patch applied successfully."
+
+      - name: Configure kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export LOCALVERSION=""
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            gki_defconfig
+
+          scripts/config --file out/.config \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KSU_SUSFS
+
+          scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95-KSUNext-SUSFS" \
+            --disable CONFIG_LOCALVERSION_AUTO
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            olddefconfig
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            syncconfig
+
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          echo "===== VERIFY KERNEL NAME ====="
+          KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
+          echo "$KERNEL_RELEASE"
+
+          EXPECTED="5.10.276-android12-by-MZACKS95-KSUNext-SUSFS"
+
+          if [ "$KERNEL_RELEASE" != "$EXPECTED" ]; then
+            echo "ERROR: Kernel name mismatch!"
+            echo "Expected: $EXPECTED"
+            echo "Actual: $KERNEL_RELEASE"
+            exit 1
+          fi
+
+          echo "KernelSU and SUSFS configuration verified."
+
+      - name: Preserve diagnostic config
+        if: always()
+        working-directory: kernel_src
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          if [ -s out/.config ]; then
+            cp out/.config "$GITHUB_WORKSPACE/diagnostics/config"
+          fi
+
+          if [ -s out/include/config/auto.conf ]; then
+            cp out/include/config/auto.conf \
+              "$GITHUB_WORKSPACE/diagnostics/auto.conf"
+          fi
+
+          if [ -s out/include/generated/autoconf.h ]; then
+            cp out/include/generated/autoconf.h \
+              "$GITHUB_WORKSPACE/diagnostics/autoconf.h"
+          fi
+
+      - name: Build kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export CC="ccache clang"
+          export LLVM=1
+          export LLVM_IAS=1
+          export LOCALVERSION=""
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" prepare
+
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" Image modules
+
+      - name: Upload diagnostic config
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KSU-SUSFS-Diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+
+      - name: Verify build
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          test -s out/arch/arm64/boot/Image
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          file out/arch/arm64/boot/Image
+          ccache -s
+
+      - name: Package artifacts
+        run: |
+          set -e
+
+          mkdir -p artifacts/modules
+
+          cp kernel_src/out/arch/arm64/boot/Image artifacts/
+          cp kernel_src/out/.config artifacts/
+          cp kernel_src/out/System.map artifacts/
+          cp kernel_src/out/Module.symvers artifacts/
+
+          find kernel_src/out -type f -name '*.ko' \
+            -exec cp {} artifacts/modules/ \;
+
+          cd artifacts
+          zip -r ../KernelSU-Next-SUSFS-X6833B.zip .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-Next-SUSFS-X6833B
+          path: KernelSU-Next-SUSFS-X6833B.zip
+          if-no-files-found: error
