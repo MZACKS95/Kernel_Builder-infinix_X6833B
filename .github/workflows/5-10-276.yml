@@ -183,26 +183,17 @@ jobs:
           sed -i 's/end = VMA_PAD_START(vma);/end = vma->vm_end;/' "$PATCH"
           sed -i 's/if (!vma_pages(vma))/smap_gather_stats(vma, \&mss, 0);/' "$PATCH"
 
-          echo "===== NAMESPACE SOURCE AROUND FAILURE ====="
-          nl -ba fs/namespace.c | sed -n '1045,1075p'
+          echo "===== NAMESPACE PATCH CONTEXT ====="
+          awk '/^@@ -1040,8 \+1213,42/{p=1;c=0} p{print;c++} c==45{exit}' "$PATCH"
 
-          echo "===== NAMESPACE PATCH HUNKS ====="
-          sed -n '/^diff --git a\/fs\/namespace.c/,/^diff --git /p' "$PATCH" \
-          | grep -n '^@@'
+          echo "===== NAMESPACE SECOND HUNK ====="
+          awk '/^@@ -1059,6 \+1266,11/{p=1;c=0} p{print;c++} c==15{exit}' "$PATCH"
 
-          echo "===== TASK_MMU SOURCE AROUND FAILURE ====="
-          nl -ba fs/proc/task_mmu.c | sed -n '890,925p'
+          echo "===== TASK_MMU PATCH CONTEXT ====="
+          awk '/^@@ -906,6 \+944,13/{p=1;c=0} p{print;c++} c==18{exit}' "$PATCH"
 
-          echo "===== TASK_MMU PATCH HUNKS ====="
-          sed -n '/^diff --git a\/fs\/proc\/task_mmu.c/,/^diff --git /p' "$PATCH" \
-          | grep -n '^@@'
-
-          echo "===== STAT SOURCE AROUND FAILURE ====="
-          nl -ba fs/stat.c | sed -n '175,210p'
-
-          echo "===== STAT PATCH HUNKS ====="
-          sed -n '/^diff --git a\/fs\/stat.c/,/^diff --git /p' "$PATCH" \
-          | grep -n '^@@'
+          echo "===== STAT PATCH CONTEXT ====="
+          awk '/^@@ -190,12 \+254,37/{p=1;c=0} p{print;c++} c==35{exit}' "$PATCH"
 
 
           git apply --check "$PATCH"
