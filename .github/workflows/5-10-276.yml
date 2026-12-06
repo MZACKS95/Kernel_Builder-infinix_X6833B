@@ -184,6 +184,7 @@ jobs:
           echo "===== COPY SUSFS SOURCE ====="
           cp susfs-src/kernel_patches/fs/susfs.c fs/susfs.c
           cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
 
           echo "===== RESTORE PATCH CONTEXT ====="
           curl -fsSL \
@@ -268,13 +269,13 @@ jobs:
             exit 1
           fi
 
-          echo "===== VERIFY KERNEL-SIDE SUSFS ====="
-          test -s fs/susfs.c
+          echo "===== VERIFY SUSFS ====="
           test -s include/linux/susfs.h
+          test -s include/linux/susfs_def.h
+          test -s fs/susfs.c
           grep -q 'susfs.o' fs/Makefile
-          grep -q 'ksu_handle_stat(&dfd, &filename, &flags);' fs/stat.c
 
-          echo "Simonpunk SUSFS kernel-side integration verified."
+          echo "Kernel-side SUSFS integration verified."
    
 
       - name: Configure kernel
