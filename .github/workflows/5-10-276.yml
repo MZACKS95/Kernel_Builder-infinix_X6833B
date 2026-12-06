@@ -193,6 +193,24 @@ jobs:
           grep -n -B 8 -A 20 'task_mmu.c' \
             susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch
 
+          echo "===== NAMESPACE SOURCE ====="
+          sed -n '1035,1085p' fs/namespace.c
+
+          echo "===== NAMESPACE PATCH ====="
+          grep -n -B 12 -A 30 'diff --git a/fs/namespace.c' "$PATCH"
+
+          echo "===== TASK_MMU SOURCE ====="
+          sed -n '880,935p' fs/proc/task_mmu.c
+
+          echo "===== TASK_MMU PATCH ====="
+          grep -n -B 12 -A 45 'diff --git a/fs/proc/task_mmu.c' "$PATCH"
+
+          echo "===== STAT SOURCE ====="
+          sed -n '165,220p' fs/stat.c
+
+          echo "===== STAT PATCH ====="
+          grep -n -B 12 -A 40 'diff --git a/fs/stat.c' "$PATCH"
+
           git apply --check "$PATCH"
           git apply "$PATCH"
 
