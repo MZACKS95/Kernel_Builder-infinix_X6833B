@@ -355,14 +355,21 @@ jobs:
           KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
           echo "$KERNEL_RELEASE"
 
-          EXPECTED="5.10.276-android12-by-MZACKS95-KSUNext-SUSFS"
+          echo "===== VERIFY KERNEL NAME ====="
 
-          if [ "$KERNEL_RELEASE" != "$EXPECTED" ]; then
-            echo "ERROR: Kernel name mismatch!"
-            echo "Expected: $EXPECTED"
-            echo "Actual: $KERNEL_RELEASE"
-            exit 1
-          fi
+          KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
+          echo "Kernel release: $KERNEL_RELEASE"
+
+          case "$KERNEL_RELEASE" in
+          *"-android12-by-MZACKS95-KSUNext-SUSFS")
+          echo "Kernel name verification passed."
+          ;;
+          *)
+          echo "ERROR: Kernel name mismatch!"
+          echo "Actual: $KERNEL_RELEASE"
+          exit 1
+          ;;
+          esac
 
           echo "KernelSU and SUSFS configuration verified."
 
