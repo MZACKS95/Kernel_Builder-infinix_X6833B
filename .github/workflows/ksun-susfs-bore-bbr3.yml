@@ -1,0 +1,550 @@
+
+name: Build KernelSU Next + SUSFSv1 + BORE + BBRv3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      KERNEL_DIR: kernel_src
+      CLANG_DIR: clang-aosp
+      KERNEL_BRANCH: android12-5.10-lts
+      KSU_REF: dev-susfs
+      JOBS: 2
+
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex \
+            git libelf-dev libssl-dev lz4 \
+            python3 rsync unzip zip
+
+      - name: Configure swap
+        run: |
+          set -e
+          echo "===== SETUP SWAP ====="
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+          echo "===== MEMORY STATUS ====="
+          free -h
+          swapon --show
+
+      # Cache baru, terpisah dari source 7c6bbcca33e1
+      - name: Restore Android 5.10 LTS source cache
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: kernel_src/.git
+          key: gki-source-android12-5.10-lts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gki-source-android12-5.10-lts-
+
+      - name: Get latest Android Common Kernel source
+        run: |
+          set -e
+
+          echo "===== GOOGLE ANDROID COMMON KERNEL ====="
+          echo "Branch: $KERNEL_BRANCH"
+
+          mkdir -p "$KERNEL_DIR"
+
+          if [ ! -d "$KERNEL_DIR/.git" ]; then
+            git -C "$KERNEL_DIR" init
+          fi
+
+          git -C "$KERNEL_DIR" remote remove origin 2>/dev/null || true
+
+          git -C "$KERNEL_DIR" remote add origin \
+            https://android.googlesource.com/kernel/common
+
+          echo "===== FETCH LATEST BRANCH ====="
+
+          git -C "$KERNEL_DIR" fetch \
+            --depth=1 \
+            origin \
+            "refs/heads/$KERNEL_BRANCH"
+
+          git -C "$KERNEL_DIR" checkout \
+            --force \
+            --detach \
+            FETCH_HEAD
+
+          git -C "$KERNEL_DIR" reset --hard FETCH_HEAD
+
+          echo "===== VERIFY SOURCE BRANCH ====="
+          git -C "$KERNEL_DIR" branch -a
+
+          echo "===== VERIFY SOURCE COMMIT ====="
+          git -C "$KERNEL_DIR" log -1 --format='%H%n%s%n%cd'
+
+          echo "===== VERIFY KERNEL VERSION ====="
+          make -s -C "$KERNEL_DIR" kernelversion
+
+          test -s "$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
+
+          echo "===== SOURCE VERIFICATION PASSED ====="
+
+      - name: Restore Clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: clang-aosp
+          key: aosp-clang-r416183b-android12
+
+      - name: Download Clang
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+
+          mkdir -p "$CLANG_DIR"
+
+          curl -L \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz \
+            -o clang.tar.gz
+
+          tar -xzf clang.tar.gz -C "$CLANG_DIR"
+          rm clang.tar.gz
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: gki-5.10.276-android12-5.10-lts-aosp-r416183b-${{ github.run_id }}
+          restore-keys: |
+            gki-5.10.276-android12-5.10-lts-aosp-r416183b-
+
+      - name: Configure ccache
+        run: |
+          ccache -M 4G
+          ccache -z
+
+      - name: Integrate KernelSU Next
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          echo "===== INSTALL KERNELSU-NEXT ====="
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
+            | bash -s "$KSU_REF"
+
+          echo "===== VERIFY CHECKED OUT BRANCH ====="
+          BRANCH=$(git -C KernelSU-Next branch --show-current)
+          echo "Branch: $BRANCH"
+
+          if [ "$BRANCH" != "dev-susfs" ]; then
+            echo "ERROR: KernelSU-Next is not on dev-susfs!"
+            exit 1
+          fi
+
+          echo "===== VERIFY KSU SYMLINK ====="
+          test -L drivers/kernelsu
+          ls -ld drivers/kernelsu
+
+          echo "===== VERIFY SUSFS CONFIG ====="
+          grep -n 'config KSU_SUSFS' drivers/kernelsu/Kconfig
+
+          echo "===== VERIFY SUSFS SOURCE ====="
+          test -d drivers/kernelsu/susfs
+          ls -la drivers/kernelsu/susfs
+
+          echo "KernelSU-Next + SUSFS integration verified."
+
+      - name: Integrate SUSFS kernel-side patches
+        working-directory: kernel_src
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== FETCH SIMONPUNK SUSFS ====="
+          git clone --depth=1 --branch gki-android12-5.10 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
+
+          PATCH="$PWD/susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+          test -s "$PATCH"
+          test -s susfs-src/kernel_patches/fs/susfs.c
+          test -s susfs-src/kernel_patches/include/linux/susfs.h
+
+          echo "===== COPY SUSFS SOURCE ====="
+          cp susfs-src/kernel_patches/fs/susfs.c fs/susfs.c
+          cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
+
+          echo "===== RESTORE PATCH CONTEXT ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_restore_context.py \
+            -o /tmp/susfs_restore_context.py
+
+          python3 /tmp/susfs_restore_context.py "$PATCH" "$PWD"
+
+          echo "===== ADAPT SUSFS SOURCE ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_idmap_compat.py \
+            -o /tmp/susfs_idmap_compat.py
+
+          python3 /tmp/susfs_idmap_compat.py fs/susfs.c
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_guard_priority_helpers.py \
+            -o /tmp/susfs_guard_priority_helpers.py
+
+          python3 /tmp/susfs_guard_priority_helpers.py fs/susfs.c
+
+          echo "===== APPLY SIMONPUNK PATCH ====="
+          if ! patch --batch --forward -p1 < "$PATCH"; then
+            echo "Patch returned failure; collecting rejected hunks."
+          fi
+
+          echo "===== ADAPT VFS STATX SUSFS HOOK ====="
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("fs/stat.c")
+          s = p.read_text()
+
+          old = """retry:
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          """
+
+          new = """retry:
+          #ifdef CONFIG_KSU_SUSFS
+          \tfname = getname_flags(filename, lookup_flags, NULL);
+
+          \tif (likely(susfs_is_current_proc_no_su()))
+          \t\tgoto orig_flow;
+
+          \tif (static_branch_likely(&ksu_su_compat_enabled)) {
+          \t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+          \t\t\tksu_handle_stat(&dfd, &fname, &flags);
+          \t}
+
+          orig_flow:
+          \terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+          \t// no putname(fname) here as filename_lookup() has it done for us already;
+          #else
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          #endif // CONFIG_KSU_SUSFS
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
+          \t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
+          \t\tgoto bypass_orig_flow;
+          \t}
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          bypass_orig_flow:
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          """
+
+          if s.count(old) != 1:
+              raise SystemExit(
+                  "ERROR: vfs_statx target block not found exactly once; "
+                  "source was not modified."
+              )
+
+          p.write_text(s.replace(old, new, 1))
+          print("vfs_statx SUSFS hook adapted successfully.")
+          PY
+
+          echo "===== REMOVE RESOLVED REJECT ====="
+          rm -f fs/stat.c.rej
+
+          echo "===== VERIFY VFS STATX HOOK ====="
+          grep -n -B 5 -A 35 'orig_flow:' fs/stat.c
+
+          echo "===== CHECK REJECTED PATCHES ====="
+          REJECTS=$(find . -type f -name '*.rej' -print)
+
+          if [ -n "$REJECTS" ]; then
+            echo "ERROR: SUSFS patch has rejected hunks:"
+            echo "$REJECTS"
+
+            while IFS= read -r file; do
+              echo "===== REJECT CONTENT: $file ====="
+              cat "$file"
+            done <<< "$REJECTS"
+
+            echo "===== FS/STAT.C CONTEXT ====="
+            sed -n '210,275p' fs/stat.c
+
+            exit 1
+          fi
+
+          echo "===== VERIFY STAT HOOK ====="
+          grep -n -B 5 -A 8 'ksu_handle_stat' fs/stat.c
+
+          echo "===== VERIFY SUSFS FILES ====="
+          test -s include/linux/susfs.h
+          test -s include/linux/susfs_def.h
+          test -s fs/susfs.c
+          grep -q 'susfs.o' fs/Makefile
+
+          echo "Kernel-side SUSFS integration checks passed."
+
+      - name: Integrate BORE 5.3.0 + BBRv3
+        working-directory: kernel_src
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PATCH_DIR=/tmp/bore-bbrv3-patches
+          mkdir -p "$PATCH_DIR"
+
+          echo "===== DOWNLOAD SHARED SYSCTL SUPPORT ====="
+
+          BBR_BASE="https://raw.githubusercontent.com/WildKernels/kernel_patches/70c394f16d82b0f85a4f07617630d82dde6d203c/common/bbrv3"
+
+          curl -fsSL "$BBR_BASE/sysctl_add_proc_dou8vec_minmax.patch" \
+            -o "$PATCH_DIR/0001-sysctl-add-proc-dou8vec_minmax.patch"
+
+          curl -fsSL "$BBR_BASE/sysctl_fix_data-races_in_proc_dou8vec_minmax.patch" \
+            -o "$PATCH_DIR/0002-sysctl-fix-proc-dou8vec_minmax-races.patch"
+
+          echo "===== DOWNLOAD BORE 5.3.0 PATCH SERIES ====="
+
+          curl -fsSL \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10/commit/9caf5f8d63570e77f3e3b860509a9f416b653cd8.patch \
+            -o "$PATCH_DIR/0003-bore-5.1.0.patch"
+
+          curl -fsSL \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10/commit/b50eb29ee52cf5abbbdf81bd37331eede1927645.patch \
+            -o "$PATCH_DIR/0004-bore-android-kabi-fix.patch"
+
+          curl -fsSL \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10/commit/4de13e2b02422c353a821cf3f7f9d79f6c72771e.patch \
+            -o "$PATCH_DIR/0005-bore-5.1.11.patch"
+
+          curl -fsSL \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10/commit/49c32850b16be180a461a30103de3e5dc7d2d1b1.patch \
+            -o "$PATCH_DIR/0006-bore-5.3.0.patch"
+
+          echo "===== DOWNLOAD ANDROID 12 5.10 BBRv3 PATCH ====="
+
+          curl -fsSL \
+            "$BBR_BASE/0001-net-tcp-backport-BBRv3-to-android12-5.10-lts.patch" \
+            -o "$PATCH_DIR/0007-bbrv3-android12-5.10-lts.patch"
+
+          echo "===== APPLY SHARED SYSCTL SUPPORT ====="
+
+          git apply --check "$PATCH_DIR/0001-sysctl-add-proc-dou8vec_minmax.patch"
+          git apply "$PATCH_DIR/0001-sysctl-add-proc-dou8vec_minmax.patch"
+
+          echo "===== APPLY BORE PATCH SERIES ====="
+
+          for PATCH in \
+            "$PATCH_DIR/0003-bore-5.1.0.patch" \
+            "$PATCH_DIR/0004-bore-android-kabi-fix.patch" \
+            "$PATCH_DIR/0005-bore-5.1.11.patch" \
+            "$PATCH_DIR/0006-bore-5.3.0.patch"
+          do
+            echo "Applying: $(basename "$PATCH")"
+            git apply --check "$PATCH"
+            git apply "$PATCH"
+          done
+
+          echo "===== APPLY BBRv3 ====="
+
+          git apply --check "$PATCH_DIR/0007-bbrv3-android12-5.10-lts.patch"
+          git apply "$PATCH_DIR/0007-bbrv3-android12-5.10-lts.patch"
+
+          echo "===== APPLY SYSCTL DATA-RACE FIX ====="
+
+          git apply --check "$PATCH_DIR/0002-sysctl-fix-proc-dou8vec_minmax-races.patch"
+          git apply "$PATCH_DIR/0002-sysctl-fix-proc-dou8vec_minmax-races.patch"
+
+          echo "===== VERIFY BORE SOURCE ====="
+
+          grep -q 'config SCHED_BORE' init/Kconfig
+          grep -q 'BORE.*5.3.0' kernel/sched/core.c
+
+          echo "===== VERIFY BBRv3 SOURCE ====="
+
+          grep -q 'config TCP_CONG_BBR3' net/ipv4/Kconfig
+          test -s net/ipv4/tcp_bbr3.c
+          grep -q 'proc_dou8vec_minmax' include/linux/sysctl.h
+          grep -Fq 'val = READ_ONCE(*data);' kernel/sysctl.c
+
+          echo "===== BORE + BBRv3 PATCH VERIFICATION PASSED ====="
+
+      - name: Configure kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export LOCALVERSION=""
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            gki_defconfig
+
+          scripts/config --file out/.config \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KSU_SUSFS \
+            --enable CONFIG_SCHED_BORE \
+            --enable CONFIG_TCP_CONG_ADVANCED \
+            --enable CONFIG_TCP_CONG_BBR3
+
+          scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95-KSUNext-SUSFS-BORE-BBRv3" \
+            --disable CONFIG_LOCALVERSION_AUTO
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            olddefconfig
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            syncconfig
+
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_SCHED_BORE=y$' out/.config
+          grep -q '^CONFIG_TCP_CONG_BBR3=y$' out/.config
+
+          echo "===== VERIFY KERNEL RELEASE ====="
+          KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
+          echo "$KERNEL_RELEASE"
+
+          case "$KERNEL_RELEASE" in
+            *"-android12-by-MZACKS95-KSUNext-SUSFS-BORE-BBRv3")
+              echo "Kernel release verification passed."
+              ;;
+            *)
+              echo "ERROR: Kernel release mismatch!"
+              echo "Actual: $KERNEL_RELEASE"
+              exit 1
+              ;;
+          esac
+
+          echo "KernelSU, SUSFS, BORE and BBRv3 configuration verified."
+
+      - name: Preserve diagnostic config
+        if: always()
+        working-directory: kernel_src
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          if [ -s out/.config ]; then
+            cp out/.config "$GITHUB_WORKSPACE/diagnostics/config"
+          fi
+
+          if [ -s out/include/config/auto.conf ]; then
+            cp out/include/config/auto.conf \
+              "$GITHUB_WORKSPACE/diagnostics/auto.conf"
+          fi
+
+          if [ -s out/include/generated/autoconf.h ]; then
+            cp out/include/generated/autoconf.h \
+              "$GITHUB_WORKSPACE/diagnostics/autoconf.h"
+          fi
+
+      - name: Build kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export CC="ccache clang"
+          export LLVM=1
+          export LLVM_IAS=1
+          export LOCALVERSION=""
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" prepare
+
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" Image modules
+
+      - name: Upload diagnostic config
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KSU-SUSFS-BORE-BBRv3-Diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+
+      - name: Verify build
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          test -s out/arch/arm64/boot/Image
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_SCHED_BORE=y$' out/.config
+          grep -q '^CONFIG_TCP_CONG_BBR3=y$' out/.config
+
+          file out/arch/arm64/boot/Image
+          ccache -s
+
+      - name: Package artifacts
+        run: |
+          set -e
+
+          mkdir -p artifacts/modules
+
+          cp kernel_src/out/arch/arm64/boot/Image artifacts/
+          cp kernel_src/out/.config artifacts/
+          cp kernel_src/out/System.map artifacts/
+          cp kernel_src/out/Module.symvers artifacts/
+
+          find kernel_src/out -type f -name '*.ko' \
+            -exec cp {} artifacts/modules/ \;
+
+          cd artifacts
+          zip -r ../KernelSU-Next-SUSFS-X6833B.zip .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-Next-SUSFS-X6833B
+          path: KernelSU-Next-SUSFS-X6833B.zip
+          if-no-files-found: error
